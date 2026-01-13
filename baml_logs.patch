@@ -1,0 +1,98 @@
+commit dead605b159c6eb22de3a329ff31aa58677e9ae3
+Author: invakid404 <invakid404@riseup.net>
+Date:   Wed Jan 14 11:20:19 2026 +0200
+
+    chore: cffi memory management debug logs
+
+diff --git a/engine/baml_cffi_macros/src/lib.rs b/engine/baml_cffi_macros/src/lib.rs
+index 0d19ab8f9..2d14d220a 100644
+--- a/engine/baml_cffi_macros/src/lib.rs
++++ b/engine/baml_cffi_macros/src/lib.rs
+@@ -567,6 +567,7 @@ pub fn export_baml_fn(_attr: TokenStream, item: TokenStream) -> TokenStream {
+             ) -> BamlObjectResponse {
+                 match method_name {
+                     "~destructor" => {
++                        eprintln!("[CFFI] ~destructor called for {}", stringify!(#type_name));
+                         self.clone().destroy();
+                         Ok(BamlObjectResponseSuccess::new_value(BamlValue::Null))
+                     }
+diff --git a/engine/language_client_cffi/src/raw_ptr_wrapper.rs b/engine/language_client_cffi/src/raw_ptr_wrapper.rs
+index 9ce52e86f..a9f446aea 100644
+--- a/engine/language_client_cffi/src/raw_ptr_wrapper.rs
++++ b/engine/language_client_cffi/src/raw_ptr_wrapper.rs
+@@ -50,8 +50,14 @@ impl<T: std::fmt::Debug> std::fmt::Debug for RawPtrWrapper<T> {
+ 
+ impl<T> RawPtrWrapper<T> {
+     pub fn from_raw(object: *const libc::c_void, persist: bool) -> Self {
++        let arc = unsafe { Arc::from_raw(object as *const T) };
++        let count = Arc::strong_count(&arc);
++        eprintln!(
++            "[CFFI] from_raw(ptr={:#x}, persist={}): strong_count={}",
++            object as i64, persist, count
++        );
+         Self {
+-            inner: unsafe { Arc::from_raw(object as *const T) },
++            inner: arc,
+             persist: AtomicBool::new(persist),
+         }
+     }
+@@ -62,13 +68,18 @@ impl<T> RawPtrWrapper<T> {
+     }
+ 
+     pub fn from_object(object: T) -> Self {
++        let arc = Arc::new(object);
++        eprintln!("[CFFI] from_object(): strong_count={}", Arc::strong_count(&arc));
+         Self {
+-            inner: Arc::new(object),
++            inner: arc,
+             persist: AtomicBool::new(true),
+         }
+     }
+ 
+     pub fn from_arc(object: Arc<T>) -> Self {
++        let ptr = Arc::as_ptr(&object) as i64;
++        let count = Arc::strong_count(&object);
++        eprintln!("[CFFI] from_arc(ptr={:#x}): strong_count={}", ptr, count);
+         Self {
+             inner: object,
+             persist: AtomicBool::new(true),
+@@ -76,9 +87,16 @@ impl<T> RawPtrWrapper<T> {
+     }
+ 
+     pub fn pointer(&self) -> BamlPointerType {
+-        BamlPointerType {
+-            pointer: Arc::into_raw(self.inner.clone()) as i64,
+-        }
++        let before_count = Arc::strong_count(&self.inner);
++        let cloned = self.inner.clone();
++        let after_clone_count = Arc::strong_count(&self.inner);
++        let ptr = Arc::into_raw(cloned) as i64;
++        let after_into_raw_count = Arc::strong_count(&self.inner);
++        eprintln!(
++            "[CFFI] pointer() called: before={}, after_clone={}, after_into_raw={}, ptr={:#x}",
++            before_count, after_clone_count, after_into_raw_count, ptr
++        );
++        BamlPointerType { pointer: ptr }
+     }
+ }
+ 
+@@ -92,8 +110,18 @@ impl<T> Deref for RawPtrWrapper<T> {
+ 
+ impl<T> Drop for RawPtrWrapper<T> {
+     fn drop(&mut self) {
+-        if self.persist.load(std::sync::atomic::Ordering::Relaxed) {
++        let persist = self.persist.load(std::sync::atomic::Ordering::Relaxed);
++        let strong_count = Arc::strong_count(&self.inner);
++        let ptr = Arc::as_ptr(&self.inner) as i64;
++        eprintln!(
++            "[CFFI] Drop RawPtrWrapper: ptr={:#x}, persist={}, strong_count={}",
++            ptr, persist, strong_count
++        );
++        if persist {
+             let _ = Arc::into_raw(self.inner.clone());
++            eprintln!("[CFFI]   -> leaked ref (persist=true)");
++        } else {
++            eprintln!("[CFFI]   -> dropping normally (persist=false)");
+         }
+     }
+ }
